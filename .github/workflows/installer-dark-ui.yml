@@ -1,0 +1,69 @@
+name: Installer GUI (Dark Mode)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ui/dark-mode-installer
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "installer/**"
+      - "tests/installer_gui_test.py"
+      - ".github/workflows/installer-dark-ui.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  gui:
+    name: Dark theme GUI smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Tk and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y xvfb xauth python3-tk python3-pil
+
+      - name: Verify the dark theme loads
+        run: |
+          python3 -c "import tkinter, PIL; print('Tk', tkinter.TkVersion, '| Pillow', PIL.__version__)"
+          xvfb-run -a -s "-screen 0 1920x1200x24" python3 - <<'PY'
+          import tkinter as tk
+          from tkinter import ttk
+          from installer.gui import use_sun_valley
+
+          root = tk.Tk()
+          try:
+              assert use_sun_valley(root, "DejaVu Sans"), "Sun Valley theme failed to load"
+              style = ttk.Style(root)
+              assert style.theme_use() == "sun-valley-dark", style.theme_use()
+              bg = root.tk.call("set", "ttk::theme::sv_dark::colors(-bg)")
+              assert bg == "#1c1c1c", bg
+              print(f"Loaded {style.theme_use()} with background {bg}")
+          finally:
+              root.destroy()
+          PY
+
+      - name: Capture installer screens
+        run: |
+          mkdir -p artifacts/installer-dark-mode
+          xvfb-run -a -s "-screen 0 1920x1200x24" python3 -m installer.gui --selftest --shots artifacts/installer-dark-mode
+
+      - name: Run installer GUI regression tests
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1200x24" python3 tests/installer_gui_test.py
+
+      - name: Upload GUI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-dark-mode-screenshots
+          path: artifacts/installer-dark-mode/
+          if-no-files-found: warn
+          retention-days: 7
