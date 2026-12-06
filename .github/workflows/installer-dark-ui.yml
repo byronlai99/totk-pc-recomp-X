@@ -85,10 +85,10 @@ jobs:
       - name: Install PyInstaller
         run: python -m pip install --upgrade pyinstaller
 
-      - name: Build standalone EXE
+      - name: Build console executable for smoke testing
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name TotK-Dark-UI-Preview --add-data "installer/vendor/sv_ttk;installer/vendor/sv_ttk" --add-data "installer/text;installer/text" tools/dark_ui_preview.py
+          python -m PyInstaller --noconfirm --clean --onefile --name TotK-Dark-UI-Preview --add-data "installer/vendor/sv_ttk;installer/vendor/sv_ttk" --add-data "installer/text;installer/text" tools/dark_ui_preview.py
           if (-not (Test-Path "dist/TotK-Dark-UI-Preview.exe")) {
             throw "PyInstaller did not produce the preview executable."
           }
@@ -102,6 +102,14 @@ jobs:
             throw "The packaged preview failed its GUI self-test (exit code $LASTEXITCODE)."
           }
           Remove-Item Env:TOTK_DARK_UI_SMOKE
+
+      - name: Rebuild without a console window
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name TotK-Dark-UI-Preview --add-data "installer/vendor/sv_ttk;installer/vendor/sv_ttk" --add-data "installer/text;installer/text" tools/dark_ui_preview.py
+          if (-not (Test-Path "dist/TotK-Dark-UI-Preview.exe")) {
+            throw "The windowed preview executable was not produced."
+          }
 
       - name: Package portable preview
         shell: pwsh
