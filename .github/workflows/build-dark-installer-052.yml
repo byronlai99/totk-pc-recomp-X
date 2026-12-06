@@ -73,12 +73,16 @@ jobs:
                   raise SystemExit(f"Expected exactly one installer/gui.py, found {gui_names}")
               gui_name = gui_names[0]
               prefix = gui_name[:-len("installer/gui.py")]
-              names = set(src.namelist())
+              original_names = src.namelist()
+              names = set(original_names)
               for required in ("TotK-Setup.exe", "python/python.exe", "python/pythonw.exe", "VERSION",
-                               "installer/gui.py", "runtime", "tools", "recomp"):
+                               "installer/gui.py"):
                   candidate = prefix + required
-                  if candidate not in names and candidate not in {n.rstrip("/") for n in names}:
+                  if candidate not in names:
                       raise SystemExit(f"Full release package is missing {candidate}")
+              for directory in ("runtime", "tools", "recomp"):
+                  if not any(n.startswith(prefix + directory + "/") for n in names):
+                      raise SystemExit(f"Full release package is missing {prefix + directory}/")
 
               packaged_gui = src.read(gui_name)
               if normalized(packaged_gui) != normalized(upstream_gui):
@@ -96,7 +100,7 @@ jobs:
           with zipfile.ZipFile(output, "r") as result:
               if result.testzip() is not None:
                   raise SystemExit("The repackaged ZIP failed its CRC check.")
-              if result.namelist() != names_list(original):
+              if result.namelist() != original_names:
                   raise SystemExit("The repackaged ZIP entry list changed unexpectedly.")
               if normalized(result.read(gui_name)) != normalized(patched_gui):
                   raise SystemExit("The repackaged GUI does not match the tested branch source.")
@@ -105,9 +109,6 @@ jobs:
 
           print(f"Final package: {output} ({output.stat().st_size:,} bytes)")
 
-          def names_list(path):
-              with zipfile.ZipFile(path, "r") as z:
-                  return z.namelist()
           '@
           Set-Content -Path "patch_release.py" -Value $script -Encoding utf8
           python patch_release.py
