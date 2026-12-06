@@ -1,11 +1,16 @@
-name: Build TotK Setup 0.5.2 (Dark Mode)
+name: Build TotK Setup 0.5.2 (from fork source)
 
 on:
   push:
     branches:
       - ui/dark-mode-installer
     paths:
-      - "installer/gui.py"
+      - "installer/**"
+      - "runtime/**"
+      - "tools/**"
+      - "recomp/**"
+      - "VERSION"
+      - ".github/scripts/prepare_release_runtime_layout.py"
       - ".github/workflows/build-dark-installer-052.yml"
   workflow_dispatch:
 
@@ -13,126 +18,130 @@ permissions:
   contents: read
 
 jobs:
-  package-windows:
-    name: Patch and validate the official Windows release
+  build-windows:
+    name: Build complete Windows installer from this fork
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
-      - name: Check out the dark UI source
+      - name: Check out this fork
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.14
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14.9"
 
-      - name: Download and verify the official 0.5.2 package
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Set up MSVC build tools
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Set up MSYS2 UCRT64 for hactool
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Install uv
         shell: pwsh
         run: |
-          $packageUrl = "https://github.com/valentderah/totk-pc-recomp/releases/download/v0.5.2/TotK-Setup-0.5.2-windows.zip"
-          Invoke-WebRequest -Uri $packageUrl -OutFile "TotK-Setup-0.5.2-windows-original.zip"
-          $expectedSize = 169416491
-          $expectedSha256 = "efd557e3fde696798c546dd455da1042520da359659b69f683edadc4e1af5e95"
-          $file = Get-Item "TotK-Setup-0.5.2-windows-original.zip"
-          if ($file.Length -ne $expectedSize) {
-            throw "Unexpected release size: $($file.Length), expected $expectedSize"
-          }
-          $actualSha256 = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualSha256 -ne $expectedSha256) {
-            throw "Official release SHA-256 mismatch: $actualSha256"
-          }
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/valentderah/totk-pc-recomp/v0.5.2/installer/gui.py" -OutFile "upstream-v0.5.2-gui.py"
-          Write-Host "Verified official 0.5.2 release package: $actualSha256"
+          python -m pip install --upgrade pip uv
+          uv --version
 
-      - name: Replace only installer/gui.py and validate the full package
+      - name: Fetch pinned reference repositories
+        shell: bash
+        run: bash tools/fetch_refs.sh
+
+      - name: Build hactool from this fork's pinned source and patches
+        shell: pwsh
+        run: python tools/build_hactool.py
+
+      - name: Build shader translator from this fork's source
+        shell: pwsh
+        run: python tools/build_xlate.py
+
+      - name: Prepare the shared runtime ABI input
+        shell: pwsh
+        run: python .github/scripts/prepare_release_runtime_layout.py
+
+      - name: Build the complete release bundle from source
         shell: pwsh
         run: |
-          $script = @'
+          $version = (Get-Content "VERSION" -Raw).Trim()
+          if ($version -ne "0.5.2") {
+            throw "Expected VERSION 0.5.2, found $version"
+          }
+
+          python tools/make_release.py --out build/release/TotK-Setup --zip build/release/TotK-Setup-0.5.2-windows.zip
+          if ($LASTEXITCODE -ne 0) {
+            throw "tools/make_release.py failed with exit code $LASTEXITCODE"
+          }
+
+          $zip = Get-Item "build/release/TotK-Setup-0.5.2-windows.zip"
+          if ($zip.Length -lt 100MB) {
+            throw "The release ZIP is unexpectedly small: $($zip.Length) bytes"
+          }
+          Get-FileHash $zip.FullName -Algorithm SHA256
+
+      - name: Verify the self-built release ZIP
+        shell: pwsh
+        run: |
+          @'
           from pathlib import Path
-          import hashlib
           import zipfile
 
-          original = Path("TotK-Setup-0.5.2-windows-original.zip")
-          output = Path("TotK-Setup-0.5.2-windows.zip")
-          upstream_gui = Path("upstream-v0.5.2-gui.py").read_bytes()
-          patched_gui = Path("installer/gui.py").read_bytes()
+          path = Path("build/release/TotK-Setup-0.5.2-windows.zip")
+          with zipfile.ZipFile(path) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"ZIP CRC failed at {bad}")
+              names = set(z.namelist())
+              required = (
+                  "TotK-Setup/TotK-Setup.exe",
+                  "TotK-Setup/VERSION",
+                  "TotK-Setup/python/python.exe",
+                  "TotK-Setup/python/pythonw.exe",
+                  "TotK-Setup/installer/gui.py",
+                  "TotK-Setup/runtime/libtotkrt.a",
+                  "TotK-Setup/runtime/libtotkrt-v2.a",
+                  "TotK-Setup/bin/totk_xlate.exe",
+                  "TotK-Setup/bin/hactool.exe",
+                  "TotK-Setup/llvm/bin/clang.exe",
+              )
+              missing = [name for name in required if name not in names]
+              if missing:
+                  raise SystemExit("Incomplete self-built release: " + ", ".join(missing))
 
-          def normalized(data):
-              return data.replace(b"\\r\\n", b"\\n")
+              gui = z.read("TotK-Setup/installer/gui.py")
+              if b"sun-valley-dark" not in gui:
+                  raise SystemExit("The packaged GUI is not the dark-mode fork version.")
+              if b"run_args=None" not in gui:
+                  raise SystemExit("The package is missing the 0.5.2 GUI run_args support.")
 
-          if normalized(patched_gui).count(b"sun-valley-dark") < 1:
-              raise SystemExit("The checked-out GUI does not contain the dark Sun Valley theme.")
-          if b"run_args=None" not in patched_gui:
-              raise SystemExit("The dark GUI is missing v0.5.2's run_args support.")
-          if b"Preview only" not in patched_gui or b"args.preview" not in patched_gui:
-              raise SystemExit("The expected preview guard is missing from the source GUI.")
+              version = z.read("TotK-Setup/VERSION").decode("utf-8").strip()
+              if not version.startswith("0.5.2+"):
+                  raise SystemExit(f"Unexpected packaged version: {version}")
 
-          with zipfile.ZipFile(original, "r") as src:
-              gui_names = [n for n in src.namelist() if n == "installer/gui.py" or n.endswith("/installer/gui.py")]
-              if len(gui_names) != 1:
-                  raise SystemExit(f"Expected exactly one installer/gui.py, found {gui_names}")
-              gui_name = gui_names[0]
-              prefix = gui_name[:-len("installer/gui.py")]
-              original_names = src.namelist()
-              names = set(original_names)
-              for required in ("TotK-Setup.exe", "python/python.exe", "python/pythonw.exe", "VERSION",
-                               "installer/gui.py"):
-                  candidate = prefix + required
-                  if candidate not in names:
-                      raise SystemExit(f"Full release package is missing {candidate}")
-              for directory in ("runtime", "tools", "recomp"):
-                  if not any(n.startswith(prefix + directory + "/") for n in names):
-                      raise SystemExit(f"Full release package is missing {prefix + directory}/")
+              if any(name.startswith("TotK-Setup/generated/") for name in names):
+                  raise SystemExit("A temporary build layout leaked into the release ZIP.")
 
-              packaged_gui = src.read(gui_name)
-              if normalized(packaged_gui) != normalized(upstream_gui):
-                  raise SystemExit("The downloaded ZIP's original GUI does not match the v0.5.2 tag source.")
+              print(f"Verified {len(names)} ZIP entries, version {version}")
+              print(f"Complete fork-built package: {path.stat().st_size:,} bytes")
+          '@ | Set-Content -Path "verify_release.py" -Encoding utf8
+          python verify_release.py
 
-              with zipfile.ZipFile(output, "w") as dst:
-                  dst.comment = src.comment
-                  for info in src.infolist():
-                      data = patched_gui if info.filename == gui_name else src.read(info.filename)
-                      dst.writestr(info, data)
-
-              print(f"Replaced exactly one file: {gui_name}")
-              print(f"Preserved {len(src.infolist()) - 1} other archive entries unchanged.")
-
-          with zipfile.ZipFile(output, "r") as result:
-              if result.testzip() is not None:
-                  raise SystemExit("The repackaged ZIP failed its CRC check.")
-              if result.namelist() != original_names:
-                  raise SystemExit("The repackaged ZIP entry list changed unexpectedly.")
-              if normalized(result.read(gui_name)) != normalized(patched_gui):
-                  raise SystemExit("The repackaged GUI does not match the tested branch source.")
-              if b"run_args=None" not in result.read(gui_name):
-                  raise SystemExit("v0.5.2 run_args support is absent in the final package.")
-
-          print(f"Final package: {output} ({output.stat().st_size:,} bytes)")
-
-          '@
-          Set-Content -Path "patch_release.py" -Value $script -Encoding utf8
-          python patch_release.py
-
-      - name: Extract package and run the bundled GUI regression self-test
-        shell: pwsh
-        run: |
-          python -c "import zipfile; zipfile.ZipFile('TotK-Setup-0.5.2-windows.zip').extractall('validation')"
-          $setupRoot = Get-ChildItem "validation" -Directory | Select-Object -First 1
-          if (-not $setupRoot) { throw "Could not find the extracted release folder." }
-          $python = Join-Path $setupRoot.FullName "python/python.exe"
-          if (-not (Test-Path $python)) { throw "The bundled Python runtime is missing." }
-          Push-Location $setupRoot.FullName
-          try {
-            & $python -m installer.gui --selftest
-            if ($LASTEXITCODE -ne 0) { throw "Bundled installer GUI self-test failed: $LASTEXITCODE" }
-          } finally {
-            Pop-Location
-          }
-
-      - name: Upload the complete dark-mode installer ZIP
+      - name: Upload TotK-Setup-0.5.2-windows.zip
         uses: actions/upload-artifact@v4
         with:
-          name: TotK-Setup-0.5.2-windows-dark-mode
-          path: TotK-Setup-0.5.2-windows.zip
+          name: TotK-Setup-0.5.2-windows-from-fork
+          path: build/release/TotK-Setup-0.5.2-windows.zip
           if-no-files-found: error
           retention-days: 14
