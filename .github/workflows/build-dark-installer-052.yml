@@ -102,6 +102,8 @@ jobs:
 
       - name: Build the complete release bundle from source
         shell: pwsh
+        env:
+          TOTK_RELEASE_ALLOW_NO_VULKAN: "1"
         run: |
           $version = (Get-Content "VERSION" -Raw).Trim()
           if ($version -ne "0.5.2") {
