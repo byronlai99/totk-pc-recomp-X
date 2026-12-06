@@ -63,7 +63,15 @@ jobs:
 
       - name: Build hactool from this fork's pinned source and patches
         shell: pwsh
-        run: python tools/build_hactool.py
+        run: |
+          $msysRoot = Join-Path $env:RUNNER_TEMP "setup-msys2/msys64"
+          $bash = Join-Path $msysRoot "usr/bin/bash.exe"
+          if (-not (Test-Path $bash)) {
+            throw "MSYS2 Bash was not found at $bash"
+          }
+          $env:TOTK_MSYS_BASH = $bash
+          Write-Host "Using MSYS2 Bash: $env:TOTK_MSYS_BASH"
+          python tools/build_hactool.py
 
       - name: Show hactool build log on failure
         if: failure()
