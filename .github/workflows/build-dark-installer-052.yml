@@ -48,6 +48,7 @@ jobs:
           update: true
           install: >-
             base-devel
+            make
             mingw-w64-ucrt-x86_64-gcc
 
       - name: Install uv
@@ -63,6 +64,17 @@ jobs:
       - name: Build hactool from this fork's pinned source and patches
         shell: pwsh
         run: python tools/build_hactool.py
+
+      - name: Show hactool build log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = "toolchain/src/hactool/build.log"
+          if (Test-Path $log) {
+            Get-Content $log -Tail 240
+          } else {
+            Write-Host "hactool build.log was not created."
+          }
 
       - name: Build shader translator from this fork's source
         shell: pwsh
