@@ -198,9 +198,10 @@ class ScrollArea(ttk.Frame):
 
 
 class App:
-    def __init__(self, root, ui_lang, layout, run_args=None, rebuild=None):
+    def __init__(self, root, ui_lang, layout, run_args=None, rebuild=None, preview=False):
         self.root, self.layout = root, layout
         self.rebuild = rebuild           # the install folder of --rebuild, or None
+        self.preview = preview           # a runnable UI-only package; never starts installation
         self.cat = Catalog(ui_lang)
         self.model = Model()
         self.process = None
@@ -406,6 +407,8 @@ class App:
         bar = ttk.Frame(f)
         bar.pack(side='bottom', fill='x', pady=(dpi.px(12), 0))
         self.start_button = self.button(bar, 'ui.start', self.start, style='Main.TButton')
+        if self.preview:
+            self.start_button.configure(text='Preview only', state='disabled')
         self.start_button.pack(side='right', anchor='s')
         self.label(bar, 'ui.notice', style='Muted.TLabel', wraplength=dpi.px(470),
                    justify='left').pack(side='left', anchor='w', padx=(0, dpi.px(12)))
@@ -954,6 +957,7 @@ def main(argv=None):
     ap.add_argument('--lang', choices=UI_LANGUAGES)
     ap.add_argument('--root', type=Path)
     ap.add_argument('--rebuild', type=Path)
+    ap.add_argument('--preview', action='store_true', help='open the UI without running installation steps')
     args = ap.parse_args(argv)
     layout = layouts.find(args.root)
     if args.selftest:
@@ -962,7 +966,7 @@ def main(argv=None):
     root = tk.Tk()
     # resolved now: the game starts the build kit's rebuild with the install folder as '.' and the working folder
     rebuild = args.rebuild.resolve() if args.rebuild else None
-    App(root, args.lang or windows_ui_language(), layout, rebuild=rebuild)
+    App(root, args.lang or windows_ui_language(), layout, rebuild=rebuild, preview=args.preview)
     root.mainloop()
     return 0
 
