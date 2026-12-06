@@ -42,6 +42,7 @@ jobs:
           arch: x64
 
       - name: Set up MSYS2 UCRT64 for hactool
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -63,14 +64,21 @@ jobs:
 
       - name: Build hactool from this fork's pinned source and patches
         shell: pwsh
+        env:
+          TOTK_MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          $msysRoot = Join-Path $env:RUNNER_TEMP "setup-msys2/msys64"
+          $msysRoot = $env:TOTK_MSYS2_LOCATION
+          if (-not $msysRoot -or -not (Test-Path $msysRoot)) {
+            throw "MSYS2 location output is missing: $msysRoot"
+          }
           $bash = Join-Path $msysRoot "usr/bin/bash.exe"
           if (-not (Test-Path $bash)) {
             throw "MSYS2 Bash was not found at $bash"
           }
           $env:TOTK_MSYS_BASH = $bash
-          Write-Host "Using MSYS2 Bash: $env:TOTK_MSYS_BASH"
+          & $bash -lc "command -v make && make --version | head -n 1"
+          if ($LASTEXITCODE -ne 0) { throw "MSYS2 make is not available." }
+          Write-Host "Using MSYS2 Bash: $bash"
           python tools/build_hactool.py
 
       - name: Show hactool build log on failure
