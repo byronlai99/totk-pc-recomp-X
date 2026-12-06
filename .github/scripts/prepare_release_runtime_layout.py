@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def main() -> None:
     layout_source = (ROOT / "recomp" / "layout.py").read_text(encoding="utf-8")
-    match = re.search(r"^FIRST_BASE\\s*=\\s*(0x[0-9a-fA-F]+)", layout_source, re.MULTILINE)
+    match = re.search(r"^FIRST_BASE\s*=\s*(0x[0-9a-fA-F]+)", layout_source, re.MULTILINE)
     if not match:
         raise SystemExit("Could not find FIRST_BASE in recomp/layout.py")
     main_base = int(match.group(1), 16)
@@ -30,9 +30,9 @@ def main() -> None:
         if source.suffix not in (".c", ".cpp"):
             continue
         text = source.read_text(encoding="utf-8", errors="replace")
-        text = re.sub(r"/\\*.*?\\*/|//[^\\r\\n]*", "", text, flags=re.DOTALL)
+        text = re.sub(r"/\*.*?\*/|//[^\r\n]*", "", text, flags=re.DOTALL)
         layout_macros.update(
-            re.findall(r"\\bMOD_[A-Z0-9_]+_(?:BASE|SIZE)\\b|\\bMOD_(?:COUNT|LIST)\\b", text)
+            re.findall(r"\bMOD_[A-Z0-9_]+_(?:BASE|SIZE)\b|\bMOD_(?:COUNT|LIST)\b", text)
         )
 
     if layout_macros != {"MOD_MAIN_BASE"}:
@@ -52,7 +52,7 @@ def main() -> None:
     generated = ROOT / "generated" / "v121"
     generated.mkdir(parents=True, exist_ok=True)
     layout = [{"name": "main", "base": f"{main_base:#x}", "size": "0x1"}]
-    (generated / "layout.json").write_text(json.dumps(layout, indent=1) + "\\n", encoding="utf-8")
+    (generated / "layout.json").write_text(json.dumps(layout, indent=1) + "\n", encoding="utf-8")
 
     header = [
         "// Release-only ABI seed; not a game layout and never shipped in the installer.",
@@ -64,7 +64,7 @@ def main() -> None:
         "#define MOD_LIST(X) X(main, MAIN)",
         "",
     ]
-    (generated / "layout.h").write_text("\\n".join(header), encoding="utf-8")
+    (generated / "layout.h").write_text("\n".join(header), encoding="utf-8")
 
     print(f"Prepared release-only runtime ABI seed: MOD_MAIN_BASE={main_base:#x}")
     print("No game files or lifted code were used; the installer will generate each real layout from the player's ExeFS.")
