@@ -11,14 +11,15 @@ on:
     paths:
       - "installer/**"
       - "tests/installer_gui_test.py"
+      - "tools/dark_ui_preview.py"
       - ".github/workflows/installer-dark-ui.yml"
 
 permissions:
   contents: read
 
 jobs:
-  gui:
-    name: Dark theme GUI smoke test
+  gui-linux:
+    name: Linux theme and regression checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -67,3 +68,60 @@ jobs:
           path: artifacts/installer-dark-mode/
           if-no-files-found: warn
           retention-days: 7
+
+  windows-preview:
+    name: Build runnable Windows preview
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pyinstaller
+
+      - name: Build standalone EXE
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name TotK-Dark-UI-Preview --add-data "installer/vendor/sv_ttk;installer/vendor/sv_ttk" --add-data "installer/text;installer/text" tools/dark_ui_preview.py
+          if (-not (Test-Path "dist/TotK-Dark-UI-Preview.exe")) {
+            throw "PyInstaller did not produce the preview executable."
+          }
+
+      - name: Smoke-test the packaged executable
+        shell: pwsh
+        run: |
+          $env:TOTK_DARK_UI_SMOKE = "1"
+          & "dist/TotK-Dark-UI-Preview.exe"
+          if ($LASTEXITCODE -ne 0) {
+            throw "The packaged preview failed its GUI self-test (exit code $LASTEXITCODE)."
+          }
+          Remove-Item Env:TOTK_DARK_UI_SMOKE
+
+      - name: Package portable preview
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "release" | Out-Null
+          Copy-Item "dist/TotK-Dark-UI-Preview.exe" "release/"
+          @"
+          TotK Dark UI Preview
+
+          Run TotK-Dark-UI-Preview.exe to open the installer GUI with the experimental dark theme.
+
+          This is a standalone UI preview, not the full TotK installer. The Start button is intentionally disabled:
+          the package does not include the game's build toolchain or user-owned game files.
+          "@ | Set-Content -Encoding utf8 "release/README.txt"
+          Compress-Archive -Path "release/*" -DestinationPath "TotK-Dark-UI-Preview-Windows.zip" -Force
+
+      - name: Upload runnable Windows preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: totk-dark-ui-preview-windows
+          path: TotK-Dark-UI-Preview-Windows.zip
+          if-no-files-found: error
+          retention-days: 14
