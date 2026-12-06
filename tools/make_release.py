@@ -559,9 +559,17 @@ def check_bundle(out):
     errors = [e['id'] for e in events if e['type'] == 'error']
     started = any(e['type'] == 'start' and e.get('release') == (out / 'VERSION').read_text().strip() for e in events)
     steps = [e['phase'] for e in events if e['type'] == 'progress']
-    if errors != ['check.inputs_needed'] or not started or 'inputs' not in steps:
+    # Hosted CI runners usually have no Vulkan device. They can still prove that the bundled Python,
+    # installer CLI and host-check executable launch correctly; the real device check is exercised by users.
+    no_vulkan = os.environ.get('TOTK_RELEASE_ALLOW_NO_VULKAN') == '1'
+    accepted = (errors == ['check.inputs_needed'] and 'inputs' in steps)
+    accepted |= no_vulkan and errors == ['check.vulkan_no_device'] and 'host' in steps
+    if not accepted or not started:
         sys.exit(f'bundle check: exit {r.returncode}, errors {errors}, release read {started}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
-    print(f'bundle check: the installer ran the host check from the folder and stopped at the game files (exit {r.returncode})')
+    if errors == ['check.inputs_needed']:
+        print(f'bundle check: the installer ran from the folder and stopped at the missing game files (exit {r.returncode})')
+    else:
+        print(f'bundle check: the bundled installer and host check ran; this CI runner has no Vulkan device (exit {r.returncode})')
     r = subprocess.run([py, '-m', 'installer.gui', '--selftest'], cwd=out, env=env, capture_output=True, text=True, timeout=300)
     if r.returncode:
         sys.exit(f'bundle check: window selftest exit {r.returncode}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
