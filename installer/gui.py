@@ -959,7 +959,14 @@ def main(argv=None):
     ap.add_argument('--rebuild', type=Path)
     ap.add_argument('--preview', action='store_true', help='open the UI without running installation steps')
     args = ap.parse_args(argv)
-    layout = layouts.find(args.root)
+    if args.preview:
+        from types import SimpleNamespace
+        preview_root = Path(args.root or Path(__file__).resolve().parent.parent).resolve()
+        layout = SimpleNamespace(root=preview_root, runtime=preview_root / 'runtime',
+                                 release='Dark UI Preview', python=Path(sys.executable))
+        os.environ[recent.ENV] = str(Path(tempfile.gettempdir()) / 'totk-dark-ui-preview' / 'setup.json')
+    else:
+        layout = layouts.find(args.root)
     if args.selftest:
         return selftest(layout, args.shots)
     fix_tcl_paths()
