@@ -16,6 +16,7 @@
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
+#include "recomp_host_menu_shortcut.h"
 #include "input_wsys.h"
 #include "nvn_api.h"
 #include "ui/menu.h"
@@ -36,6 +37,7 @@ static volatile int32_t g_kbm_last = 1;
 int input_kbm_last(void) { return __atomic_load_n(&g_kbm_last, __ATOMIC_RELAXED); }
 int input_gameplay_active(void) { return !g_menu && !g_block && ikb_foreground() && ikb_captured(); }
 static SDL_Gamepad *pad;
+static RecompHostMenuShortcut guide_menu_shortcut;
 static uint64_t next_scan;
 static volatile int32_t rumble_ready;   // the open gamepad has rumble motors (what input_rumble returns)
 static void rumble_cancel(void);
@@ -1006,11 +1008,23 @@ static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
+    int guide_toggle = 0;
     plat_mutex_lock(&lock);
     if (!state) start();
     if (state > 0) {
         binds_refresh();
-        if (state == 1) pad_read(&b, sl, sr);
+        if (state == 1) {
+            pad_read(&b, sl, sr);
+
+            // Guide/Home is already sampled as PAD_GUIDE for combo shortcuts, but is not a Switch game button.
+            // Give a fresh press to the host menu without adding it to the game's input bitset.
+            SDL_JoystickID guide_device = pad && SDL_GamepadConnected(pad) ? SDL_GetGamepadID(pad) : 0;
+            int guide_down = guide_device && pad_seen[PAD_GUIDE];
+            guide_toggle = recomp_host_menu_shortcut_poll(
+                &guide_menu_shortcut, (uint64_t)guide_device, guide_down, 1, 0);
+        } else {
+            guide_toggle = recomp_host_menu_shortcut_poll(&guide_menu_shortcut, 0, 0, 1, 0);
+        }
         int pad_used = b || abs(sl[0]) > PAD_USED || abs(sl[1]) > PAD_USED || abs(sr[0]) > PAD_USED ||
                        abs(sr[1]) > PAD_USED, kbm_used = 0;
         if (ikb_foreground()) {
@@ -1123,7 +1137,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
     freecam_gate(&b, sl, sr);   // TOTK_FREECAM_PAD steps the free camera, which takes the pad while moving (freecam.c)
     plat_mutex_unlock(&lock);
-    if (toggle) menu_toggle();
+    if (toggle || guide_toggle) menu_toggle();
     if (overlay) menu_perf_cycle();
     stick_bits(&b, sl[0], sl[1], B_SL_LEFT);
     stick_bits(&b, sr[0], sr[1], B_SR_LEFT);
