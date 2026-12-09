@@ -1,9 +1,10 @@
-name: Build TotK Setup 0.5.2 (from fork source)
+name: Build TotK Setup (from fork source)
 
 on:
   push:
     branches:
       - ui/dark-mode-installer
+      - feature/guide-home-menu-shortcut
     paths:
       - "installer/**"
       - "runtime/**"
@@ -100,22 +101,36 @@ jobs:
         shell: pwsh
         run: python .github/scripts/prepare_release_runtime_layout.py
 
+      - name: Resolve package version from VERSION
+        id: release-version
+        shell: pwsh
+        run: |
+          $version = (Get-Content "VERSION" -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "VERSION is not a supported release version: $version"
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version" -Encoding utf8
+          Write-Host "Building TotK Setup version $version"
+
       - name: Build the complete release bundle from source
         shell: pwsh
         env:
           TOTK_RELEASE_ALLOW_NO_VULKAN: "1"
+          RELEASE_VERSION: ${{ steps.release-version.outputs.version }}
         run: |
-          $version = (Get-Content "VERSION" -Raw).Trim()
-          if ($version -ne "0.5.2") {
-            throw "Expected VERSION 0.5.2, found $version"
+          $version = $env:RELEASE_VERSION
+          $sourceVersion = (Get-Content "VERSION" -Raw).Trim()
+          if (-not $version -or $version -ne $sourceVersion) {
+            throw "Resolved release version '$version' does not match VERSION '$sourceVersion'."
           }
 
-          python tools/make_release.py --out build/release/TotK-Setup --zip build/release/TotK-Setup-0.5.2-windows.zip
+          $zipPath = "build/release/TotK-Setup-$version-windows.zip"
+          python tools/make_release.py --out build/release/TotK-Setup --zip $zipPath
           if ($LASTEXITCODE -ne 0) {
             throw "tools/make_release.py failed with exit code $LASTEXITCODE"
           }
 
-          $zip = Get-Item "build/release/TotK-Setup-0.5.2-windows.zip"
+          $zip = Get-Item $zipPath
           if ($zip.Length -lt 100MB) {
             throw "The release ZIP is unexpectedly small: $($zip.Length) bytes"
           }
@@ -123,12 +138,17 @@ jobs:
 
       - name: Verify the self-built release ZIP
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.release-version.outputs.version }}
         run: |
           @'
           from pathlib import Path
+          import os
           import zipfile
 
-          path = Path("build/release/TotK-Setup-0.5.2-windows.zip")
+          expected_version = os.environ["RELEASE_VERSION"]
+          path = Path("build/release") / f"TotK-Setup-{expected_version}-windows.zip"
+
           with zipfile.ZipFile(path) as z:
               bad = z.testzip()
               if bad:
@@ -151,14 +171,18 @@ jobs:
                   raise SystemExit("Incomplete self-built release: " + ", ".join(missing))
 
               gui = z.read("TotK-Setup/installer/gui.py")
-              if b"sun-valley-dark" not in gui:
-                  raise SystemExit("The packaged GUI is not the dark-mode fork version.")
+              for marker in (b"sun-valley-dark", b"dark_var", b"toggle_theme"):
+                  if marker not in gui:
+                      raise SystemExit(f"The packaged GUI is missing dark-mode support: {marker.decode()}")
+
               if b"run_args=None" not in gui:
-                  raise SystemExit("The package is missing the 0.5.2 GUI run_args support.")
+                  raise SystemExit("The package is missing the installer GUI run_args support.")
 
               version = z.read("TotK-Setup/VERSION").decode("utf-8").strip()
-              if not version.startswith("0.5.2+"):
-                  raise SystemExit(f"Unexpected packaged version: {version}")
+              if not version.startswith(expected_version + "+"):
+                  raise SystemExit(
+                      f"Unexpected packaged version {version}; expected {expected_version}+<commit>"
+                  )
 
               if any(name.startswith("TotK-Setup/generated/") for name in names):
                   raise SystemExit("A temporary build layout leaked into the release ZIP.")
@@ -168,10 +192,10 @@ jobs:
           '@ | Set-Content -Path "verify_release.py" -Encoding utf8
           python verify_release.py
 
-      - name: Upload TotK-Setup-0.5.2-windows.zip
+      - name: Upload TotK-Setup release ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: TotK-Setup-0.5.2-windows-from-fork
-          path: build/release/TotK-Setup-0.5.2-windows.zip
+          name: TotK-Setup-${{ steps.release-version.outputs.version }}-windows-from-fork
+          path: build/release/TotK-Setup-${{ steps.release-version.outputs.version }}-windows.zip
           if-no-files-found: error
           retention-days: 14
