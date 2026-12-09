@@ -1,0 +1,177 @@
+name: Build TotK Setup 0.5.2 (from fork source)
+
+on:
+  push:
+    branches:
+      - ui/dark-mode-installer
+    paths:
+      - "installer/**"
+      - "runtime/**"
+      - "tools/**"
+      - "recomp/**"
+      - "VERSION"
+      - ".github/scripts/prepare_release_runtime_layout.py"
+      - ".github/workflows/build-dark-installer-052.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build complete Windows installer from this fork
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out this fork
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.9"
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Set up MSVC build tools
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Set up MSYS2 UCRT64 for hactool
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            make
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Install uv
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip uv
+          uv --version
+
+      - name: Fetch pinned reference repositories
+        shell: bash
+        run: bash tools/fetch_refs.sh
+
+      - name: Build hactool from this fork's pinned source and patches
+        shell: pwsh
+        env:
+          TOTK_MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $msysRoot = $env:TOTK_MSYS2_LOCATION
+          if (-not $msysRoot -or -not (Test-Path $msysRoot)) {
+            throw "MSYS2 location output is missing: $msysRoot"
+          }
+          $bash = Join-Path $msysRoot "usr/bin/bash.exe"
+          if (-not (Test-Path $bash)) {
+            throw "MSYS2 Bash was not found at $bash"
+          }
+          $env:TOTK_MSYS_BASH = $bash
+          & $bash -lc "command -v make && make --version | head -n 1"
+          if ($LASTEXITCODE -ne 0) { throw "MSYS2 make is not available." }
+          Write-Host "Using MSYS2 Bash: $bash"
+          python tools/build_hactool.py
+
+      - name: Show hactool build log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = "toolchain/src/hactool/build.log"
+          if (Test-Path $log) {
+            Get-Content $log -Tail 240
+          } else {
+            Write-Host "hactool build.log was not created."
+          }
+
+      - name: Build shader translator from this fork's source
+        shell: pwsh
+        run: python tools/build_xlate.py
+
+      - name: Prepare the shared runtime ABI input
+        shell: pwsh
+        run: python .github/scripts/prepare_release_runtime_layout.py
+
+      - name: Build the complete release bundle from source
+        shell: pwsh
+        env:
+          TOTK_RELEASE_ALLOW_NO_VULKAN: "1"
+        run: |
+          $version = (Get-Content "VERSION" -Raw).Trim()
+          if ($version -ne "0.5.2") {
+            throw "Expected VERSION 0.5.2, found $version"
+          }
+
+          python tools/make_release.py --out build/release/TotK-Setup --zip build/release/TotK-Setup-0.5.2-windows.zip
+          if ($LASTEXITCODE -ne 0) {
+            throw "tools/make_release.py failed with exit code $LASTEXITCODE"
+          }
+
+          $zip = Get-Item "build/release/TotK-Setup-0.5.2-windows.zip"
+          if ($zip.Length -lt 100MB) {
+            throw "The release ZIP is unexpectedly small: $($zip.Length) bytes"
+          }
+          Get-FileHash $zip.FullName -Algorithm SHA256
+
+      - name: Verify the self-built release ZIP
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import zipfile
+
+          path = Path("build/release/TotK-Setup-0.5.2-windows.zip")
+          with zipfile.ZipFile(path) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"ZIP CRC failed at {bad}")
+              names = set(z.namelist())
+              required = (
+                  "TotK-Setup/TotK-Setup.exe",
+                  "TotK-Setup/VERSION",
+                  "TotK-Setup/python/python.exe",
+                  "TotK-Setup/python/pythonw.exe",
+                  "TotK-Setup/installer/gui.py",
+                  "TotK-Setup/runtime/libtotkrt.a",
+                  "TotK-Setup/runtime/libtotkrt-v2.a",
+                  "TotK-Setup/bin/totk_xlate.exe",
+                  "TotK-Setup/bin/hactool.exe",
+                  "TotK-Setup/llvm/bin/clang.exe",
+              )
+              missing = [name for name in required if name not in names]
+              if missing:
+                  raise SystemExit("Incomplete self-built release: " + ", ".join(missing))
+
+              gui = z.read("TotK-Setup/installer/gui.py")
+              if b"sun-valley-dark" not in gui:
+                  raise SystemExit("The packaged GUI is not the dark-mode fork version.")
+              if b"run_args=None" not in gui:
+                  raise SystemExit("The package is missing the 0.5.2 GUI run_args support.")
+
+              version = z.read("TotK-Setup/VERSION").decode("utf-8").strip()
+              if not version.startswith("0.5.2+"):
+                  raise SystemExit(f"Unexpected packaged version: {version}")
+
+              if any(name.startswith("TotK-Setup/generated/") for name in names):
+                  raise SystemExit("A temporary build layout leaked into the release ZIP.")
+
+              print(f"Verified {len(names)} ZIP entries, version {version}")
+              print(f"Complete fork-built package: {path.stat().st_size:,} bytes")
+          '@ | Set-Content -Path "verify_release.py" -Encoding utf8
+          python verify_release.py
+
+      - name: Upload TotK-Setup-0.5.2-windows.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: TotK-Setup-0.5.2-windows-from-fork
+          path: build/release/TotK-Setup-0.5.2-windows.zip
+          if-no-files-found: error
+          retention-days: 14
